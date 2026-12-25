@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: blufe-skia-windows-build
+  cancel-in-progress: false
+
 jobs:
   build-skia:
     runs-on: windows-latest
@@ -55,9 +59,7 @@ jobs:
           patch = Path("0002-add-mingw-toolchain-skia.patch")
           recipe = Path("PKGBUILD")
 
-          data = patch.read_bytes().replace(b"\r\n", b"\n")
-          patch.write_bytes(data)
-
+          data = patch.read_bytes()
           text = data.decode("utf-8")
 
           assert '"-march=x86-64"' in text
@@ -87,10 +89,52 @@ jobs:
           export MINGW_ARCH=ucrt64
           makepkg-mingw --syncdeps --noconfirm --nobuild --holdver
 
+      - name: Fix global CPU compiler flags
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          path = Path("src/skia/gn/skia/BUILD.gn")
+          text = path.read_text(encoding="utf-8")
+
+          old = "\n".join([
+              '          "-march=x86-64",',
+              '          "-mtune=generic",',
+              '          "-mno-avx",',
+              '          "-mno-avx512f",',
+          ])
+
+          if text.count(old) != 1:
+              raise SystemExit(
+                  "Expected global CPU flag block not found uniquely"
+              )
+
+          text = text.replace(
+              old,
+              '          "-mtune=generic",',
+              1
+          )
+
+          path.write_bytes(text.encode("utf-8"))
+
+          print("Global CPU architecture overrides removed.")
+          print("Specialized SIMD configurations preserved.")
+          PY
+
       - name: Verify prepared source
         run: |
-          grep -nE 'march|mtune|mno-avx|mavx' \
-            src/skia/gn/skia/BUILD.gn
+          echo "Common compiler configuration:"
+          grep -nE 'march|mtune|mno-avx|mavx|mf16c|mfma' \
+            src/skia/gn/skia/BUILD.gn || true
+
+          echo "Specialized SIMD configuration:"
+          grep -nE 'haswell|skylake-avx512' \
+            src/skia/BUILD.gn \
+            src/skia/modules/skcms/BUILD.gn
+
+          echo "Default compiler CPU target:"
+          g++ -Q --help=target | grep -E 'march=|mavx|msse2'
+
           df -h .
 
       - name: Compile and package Skia
