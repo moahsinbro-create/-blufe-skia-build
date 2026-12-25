@@ -1,0 +1,114 @@
+
+name: Blufe Skia Windows Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-skia:
+    runs-on: windows-latest
+    timeout-minutes: 350
+
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gn
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Verify build environment
+        run: |
+          g++ --version
+          gn --version
+          ninja --version
+          python --version
+          df -h .
+
+      - name: Normalize files and verify CPU patch
+        run: |
+          sed -i 's/\r$//' PKGBUILD
+
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib
+          import re
+
+          patch = Path("0002-add-mingw-toolchain-skia.patch")
+          recipe = Path("PKGBUILD")
+
+          data = patch.read_bytes().replace(b"\r\n", b"\n")
+          patch.write_bytes(data)
+
+          text = data.decode("utf-8")
+
+          assert '"-march=x86-64"' in text
+          assert '"-mtune=generic"' in text
+
+          checksum = hashlib.sha256(data).hexdigest()
+
+          content = recipe.read_text(encoding="utf-8")
+
+          pattern = (
+              r"faa72c00c11d0f074a44355f4463bbeee60e2cfe0d5a1423a5971aa84000b6d4"
+              r"|7a2a6a59b3034fd4f7a7d75815a6da33a0b2444e789a19fedceae4ad26499931"
+          )
+
+          content, count = re.subn(pattern, checksum, content)
+
+          assert count == 1, "Unexpected PKGBUILD checksum"
+
+          recipe.write_bytes(content.encode("utf-8"))
+
+          print("CPU patch verified")
+          print("SHA256:", checksum)
+          PY
+
+      - name: Prepare Skia source
+        run: |
+          export MINGW_ARCH=ucrt64
+          makepkg-mingw --syncdeps --noconfirm --nobuild --holdver
+
+      - name: Verify prepared source
+        run: |
+          grep -nE 'march|mtune|mno-avx|mavx' \
+            src/skia/gn/skia/BUILD.gn
+          df -h .
+
+      - name: Compile and package Skia
+        run: |
+          export MINGW_ARCH=ucrt64
+          makepkg-mingw --syncdeps --noconfirm --noextract --holdver
+
+      - name: Collect build package
+        run: |
+          mkdir -p artifacts
+          find . -maxdepth 1 -name '*.pkg.tar.zst' \
+            -exec cp {} artifacts/ \;
+          ls -lh artifacts
+          test -n "$(ls -A artifacts)"
+
+      - name: Upload Skia build
+        uses: actions/upload-artifact@v4
+        with:
+          name: blufe-skia-windows-x64
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30
