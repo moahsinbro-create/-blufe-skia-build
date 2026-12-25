@@ -45,6 +45,7 @@ jobs:
       - name: Normalize files and verify CPU patch
         run: |
           sed -i 's/\r$//' PKGBUILD
+          sed -i 's/\r$//' *.patch skia.pc
 
           python - <<'PY'
           from pathlib import Path
